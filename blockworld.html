@@ -1,0 +1,338 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Blockworld</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<link href="https://fonts.googleapis.com/css2?family=Silkscreen:wght@700&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#1c1f24;--panel:#252930;--ink:#e8e6df;--mute:#9aa0a8;--grass:#5d9b3a;--line:#363b44}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{display:flex;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,sans-serif}
+aside{width:310px;flex:none;padding:20px;background:var(--panel);border-right:1px solid var(--line);display:flex;flex-direction:column;gap:14px;overflow:auto}
+h1{font:700 24px 'Silkscreen',monospace;margin:0;color:var(--grass)}
+p{margin:0;color:var(--mute);font-size:13px}
+label{display:flex;flex-direction:column;gap:6px;color:var(--mute);font-size:13px}
+input,select,button{font:inherit;padding:10px;border-radius:4px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+button{background:var(--grass);color:#10200a;font-weight:600;border:0;cursor:pointer}
+button.alt{background:transparent;color:var(--ink);border:1px solid var(--line)}
+button:disabled{opacity:.5;cursor:wait}
+:focus-visible{outline:2px solid #f2c94c;outline-offset:2px}
+#st{color:var(--mute);font-size:13px;min-height:42px}
+.row{display:flex;gap:8px}.row button{flex:1}
+main{flex:1;position:relative;min-width:0}
+canvas{display:block;width:100%;height:100%;touch-action:none;cursor:grab}
+#hint{position:absolute;inset:0;display:grid;place-items:center;color:#2b4a63;font:700 20px 'Silkscreen',monospace;pointer-events:none;text-align:center;padding:20px}
+#map{position:absolute;inset:0;background:#aad3df}
+#c{display:none}
+.tabs{position:absolute;top:12px;right:12px;z-index:1000;display:flex;gap:6px}
+.tabs button{padding:8px 12px;background:var(--panel);color:var(--ink);border:1px solid var(--line)}
+.tabs button.on{background:var(--grass);color:#10200a;border-color:var(--grass)}
+.find{display:flex;gap:8px}.find input{flex:1;min-width:0}.find button{flex:none}
+@media(max-width:700px){body{flex-direction:column;height:auto}aside{width:100%;border:0}main{height:70vh;flex:none}}
+</style>
+</head>
+<body>
+<aside>
+  <h1>Blockworld</h1>
+  <p>Type any place on Earth. It becomes a block map you can spin around.</p>
+  <label>Find a place
+    <span class="find"><input id="q" placeholder="Taj Mahal, Agra" autocomplete="off"><button id="find">Go</button></span>
+  </label>
+  <label>Area size
+    <select id="r">
+      <option value="250">Small: 500 m wide (most detail)</option>
+      <option value="500" selected>Medium: 1 km wide</option>
+      <option value="1000">Large: 2 km wide</option>
+    </select>
+  </label>
+  <button id="go" disabled>Build this area</button>
+  <div id="st">Click anywhere on the world map to choose an area, or search for a place.</div>
+  <button id="world" disabled>Download Minecraft world (.zip)</button>
+  <button class="alt" id="mc" disabled>Schematic for WorldEdit (.schem)</button>
+  <div class="row"><button class="alt" id="png" disabled>Save image</button><button class="alt" id="json" disabled>Save data</button></div>
+  <p>The world zip is a Minecraft Java save (1.20.1 or newer). Unzip it, then move the Blockworld folder into your saves folder: on Windows press Win+R and open %appdata%\.minecraft\saves. The map sits in a void, so you only see the real place. North is up; 1 block is a few metres of real ground.</p>
+  <p>Map data from OpenStreetMap. Needs internet. No API keys.</p>
+</aside>
+<main><div id="map"></div><canvas id="c"></canvas>
+  <div class="tabs"><button id="t-map" class="on">World map</button><button id="t-3d">Block preview</button></div></main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const N=256, $=id=>document.getElementById(id);
+// block types: 0 grass,1 road,2 water,3 forest/park,4 sand,5 building,6 path
+const COL={0:'#5d9b3a',1:'#4a4d52',2:'#3a6fd8',3:'#3f7d2c',4:'#e0d49a',6:'#8a7a5a'};
+const BLD=['#b9b3a6','#a6522f','#cfc6b0','#8d8f94','#d9b98a','#7c6a5a'];
+let ren,scene,cam,mesh,G,H,B,meta,A0,L0,mx,bs;
+let th=.8,ph=.95,dist=300,tgt=new THREE.Vector3(0,0,0);
+
+function init(){
+  ren=new THREE.WebGLRenderer({canvas:$('c'),antialias:true,preserveDrawingBuffer:true});
+  scene=new THREE.Scene();scene.background=new THREE.Color('#9cc7ee');
+  scene.add(new THREE.AmbientLight(0xffffff,.7));
+  const d=new THREE.DirectionalLight(0xffffff,.8);d.position.set(.5,1,.3);scene.add(d);
+  cam=new THREE.PerspectiveCamera(50,1,.1,4000);
+  const c=$('c');let drag=null;
+  c.addEventListener('pointerdown',e=>{drag={x:e.clientX,y:e.clientY,pan:e.button===2||e.shiftKey};c.setPointerCapture(e.pointerId)});
+  c.addEventListener('pointerup',()=>drag=null);
+  c.addEventListener('contextmenu',e=>e.preventDefault());
+  c.addEventListener('pointermove',e=>{
+    if(!drag)return;const dx=e.clientX-drag.x,dy=e.clientY-drag.y;drag.x=e.clientX;drag.y=e.clientY;
+    if(drag.pan){const s=dist*.0015;tgt.x-=(dx*Math.sin(th)+dy*Math.cos(th))*s;tgt.z-=(-dx*Math.cos(th)+dy*Math.sin(th))*s}
+    else{th-=dx*.008;ph=Math.min(1.5,Math.max(.1,ph-dy*.008))}
+  });
+  c.addEventListener('wheel',e=>{e.preventDefault();dist=Math.min(1500,Math.max(15,dist*(1+e.deltaY*.001)))},{passive:false});
+  addEventListener('resize',resize);resize();
+  (function loop(){requestAnimationFrame(loop);
+    cam.position.set(tgt.x+dist*Math.sin(ph)*Math.cos(th),tgt.y+dist*Math.cos(ph),tgt.z+dist*Math.sin(ph)*Math.sin(th));
+    cam.lookAt(tgt);ren.render(scene,cam)})();
+}
+function resize(){const c=$('c');ren.setSize(c.clientWidth,c.clientHeight,false);cam.aspect=c.clientWidth/c.clientHeight;cam.updateProjectionMatrix()}
+
+const toGrid=(lat,lon)=>[(lon-L0)*mx/bs+N/2,-(lat-A0)*110540/bs+N/2];
+function fill(p,fn){
+  let a=1e9,b=-1e9;for(const q of p){a=Math.min(a,q[1]);b=Math.max(b,q[1])}
+  for(let y=Math.max(0,Math.floor(a));y<=Math.min(N-1,Math.ceil(b));y++){
+    const xs=[];
+    for(let i=0;i<p.length-1;i++){const s=p[i],t=p[i+1];
+      if((s[1]<=y+.5)!==(t[1]<=y+.5))xs.push(s[0]+(y+.5-s[1])/(t[1]-s[1])*(t[0]-s[0]))}
+    xs.sort((u,v)=>u-v);
+    for(let k=0;k+1<xs.length;k+=2)for(let x=Math.max(0,Math.round(xs[k]));x<Math.min(N,Math.round(xs[k+1]));x++)fn(x,y)}
+}
+function line(p,w,fn){
+  for(let i=0;i<p.length-1;i++){
+    const s=p[i],t=p[i+1],n=Math.ceil(Math.hypot(t[0]-s[0],t[1]-s[1])*2)||1;
+    for(let k=0;k<=n;k++){
+      const x=s[0]+(t[0]-s[0])*k/n,y=s[1]+(t[1]-s[1])*k/n;
+      for(let u=0;u<w;u++)for(let v=0;v<w;v++){
+        const X=Math.round(x-(w-1)/2)+u,Y=Math.round(y-(w-1)/2)+v;
+        if(X>=0&&Y>=0&&X<N&&Y<N)fn(X,Y)}}}
+}
+const hash=(x,y)=>{let h=(x*374761393+y*668265263)^(x*y);h=(h^(h>>13))*1274126177;return(h^(h>>16))>>>0};
+
+async function fetchOSM(bbox){
+  const q=`[out:json][timeout:40];(way["building"](${bbox});way["highway"](${bbox});way["natural"~"water|wood|scrub|beach|sand|grassland"](${bbox});way["waterway"~"river|stream|canal"](${bbox});way["leisure"~"park|garden|pitch|playground"](${bbox});way["landuse"~"grass|forest|meadow|reservoir|basin|recreation_ground|cemetery"](${bbox}););out geom;`;
+  for(const u of['https://overpass-api.de/api/interpreter','https://overpass.kumi.systems/api/interpreter']){
+    try{const r=await fetch(u,{method:'POST',body:'data='+encodeURIComponent(q)});if(r.ok)return(await r.json()).elements}catch(e){}
+  }
+  throw new Error('The map data server is busy. Try again in a minute.');
+}
+
+async function build(){
+  const btn=$('go'),st=$('st');
+  if(!pick){st.textContent='Click the map to choose an area first.';return}
+  btn.disabled=true;
+  try{
+    const lat=pick.lat,lon=pick.lng;let name=placeName;
+    if(!name){try{st.textContent='Identifying place…';const r=await(await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&zoom=10&lat=${lat}&lon=${lon}`)).json();name=r.display_name||''}catch(e){}}
+    if(!name)name=`${lat.toFixed(3)}, ${lon.toFixed(3)}`;
+    const R=+$('r').value;A0=lat;L0=lon;mx=111320*Math.cos(lat*Math.PI/180);bs=2*R/N;
+    const dl=R/110540,dn=R/mx;
+    st.textContent='Downloading buildings, roads and water…';
+    const els=await fetchOSM(`${lat-dl},${lon-dn},${lat+dl},${lon+dn}`);
+    G=new Uint8Array(N*N);H=new Uint8Array(N*N);B=new Uint8Array(N*N);
+    const land=[],water=[],roads=[],bld=[];
+    for(const e of els){
+      if(!e.geometry)continue;const t=e.tags||{};
+      const p=e.geometry.map(g=>toGrid(g.lat,g.lon));
+      if(t.building)bld.push([p,t]);
+      else if(t.highway)roads.push([p,t]);
+      else if(t.waterway)water.push([p,2,true]);
+      else if(t.natural==='water'||['reservoir','basin'].includes(t.landuse))water.push([p,0,false]);
+      else land.push([p,(t.natural==='beach'||t.natural==='sand')?4:(t.natural==='wood'||t.natural==='scrub'||t.landuse==='forest'||t.leisure==='park'||t.leisure==='garden'||t.landuse==='cemetery')?3:0]);
+    }
+    for(const[p,ty]of land)fill(p,(x,y)=>G[y*N+x]=ty);
+    for(const[p,w,ln]of water){if(ln)line(p,Math.max(1,Math.round(5/bs)),(x,y)=>G[y*N+x]=2);else fill(p,(x,y)=>G[y*N+x]=2)}
+    for(const[p,t]of roads){
+      const h=t.highway;if(['steps','proposed','construction'].includes(h))continue;
+      const path=['footway','path','pedestrian','cycleway','track','service'].includes(h);
+      const mw=['motorway','trunk','primary'].includes(h)?12:h==='secondary'||h==='tertiary'?9:path?2:6;
+      line(p,Math.max(1,Math.round(mw/bs)),(x,y)=>{if(G[y*N+x]!==2)G[y*N+x]=path?6:1})}
+    let id=0;
+    for(const[p,t]of bld){
+      let hm=parseFloat(t.height)||(parseFloat(t['building:levels'])*3.2)||7;
+      const hb=Math.min(80,Math.max(2,Math.round(hm/bs*1.2)));id++;
+      fill(p,(x,y)=>{const i=y*N+x;G[i]=5;H[i]=hb;B[i]=id%BLD.length})}
+    meta={name,lat,lon,radiusMeters:R,blockMeters:bs,buildings:bld.length};
+    draw();
+    $('png').disabled=$('json').disabled=$('mc').disabled=$('world').disabled=false;show('3d');
+    st.textContent=`${name.split(',').slice(0,2).join(',')}: ${bld.length} buildings, 1 block ≈ ${bs.toFixed(1)} m.`;
+  }catch(err){st.textContent=err.message||'Something went wrong. Check your internet and try again.'}
+  btn.disabled=false;
+}
+
+function draw(){
+  if(mesh){scene.remove(mesh);mesh.geometry.dispose()}
+  mesh=new THREE.InstancedMesh(new THREE.BoxGeometry(1,1,1),new THREE.MeshLambertMaterial(),N*N);
+  const mt=new THREE.Matrix4(),c=new THREE.Color();
+  for(let y=0;y<N;y++)for(let x=0;x<N;x++){
+    const i=y*N+x,t=G[i],r=hash(x,y);let h=1,hex=COL[t]||COL[0];
+    if(t===2)h=.6;
+    else if(t===5){h=1+H[i];hex=BLD[B[i]]}
+    else if(t===3&&r%9===0){h=4;hex='#2a5a1f'}
+    c.set(hex);const n=1+((r%100)/100-.5)*.12;c.multiplyScalar(n);
+    mt.makeScale(1,h,1);mt.setPosition(x-N/2+.5,h/2,y-N/2+.5);
+    mesh.setMatrixAt(i,mt);mesh.setColorAt(i,c)}
+  scene.add(mesh);tgt.set(0,0,0);dist=330;th=.8;ph=.95;
+}
+function save(href,name){const a=document.createElement('a');a.href=href;a.download=name;a.click()}
+$('go').onclick=build;
+$('q').addEventListener('keydown',e=>{if(e.key==='Enter')build()});
+$('png').onclick=()=>{ren.render(scene,cam);save($('c').toDataURL('image/png'),'blockworld.png')};
+$('json').onclick=()=>{
+  const d={...meta,size:N,legend:{0:'grass',1:'road',2:'water',3:'forest',4:'sand',5:'building',6:'path'},ground:Array.from(G),buildingHeight:Array.from(H)};
+  save(URL.createObjectURL(new Blob([JSON.stringify(d)],{type:'application/json'})),'blockworld.json')};
+
+let map,pick=null,rect,placeName='';
+function showRect(){
+  if(!pick)return;const R=+$('r').value,dl=R/110540,dn=R/(111320*Math.cos(pick.lat*Math.PI/180));
+  const b=[[pick.lat-dl,pick.lng-dn],[pick.lat+dl,pick.lng+dn]];
+  if(rect)rect.setBounds(b);else rect=L.rectangle(b,{color:'#f2c94c',weight:2,fillOpacity:.15}).addTo(map)}
+function show(v){
+  $('map').style.display=v==='map'?'block':'none';$('c').style.display=v==='3d'?'block':'none';
+  $('t-map').classList.toggle('on',v==='map');$('t-3d').classList.toggle('on',v==='3d');
+  if(v==='3d')resize();else map.invalidateSize()}
+function initMap(){
+  map=L.map('map',{worldCopyJump:true,minZoom:2}).setView([22,20],2);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap contributors'}).addTo(map);
+  map.on('click',e=>{
+    pick=e.latlng.wrap();placeName='';showRect();$('go').disabled=false;
+    if(map.getZoom()<13)map.setView(pick,14);
+    $('st').textContent='Area chosen (yellow box). Click elsewhere to move it, then press Build this area.'});
+  $('r').onchange=showRect;
+  $('t-map').onclick=()=>show('map');$('t-3d').onclick=()=>{if(mesh)show('3d')};
+  $('find').onclick=find;$('q').addEventListener('keydown',e=>{if(e.key==='Enter')find()})}
+async function find(){
+  const q=$('q').value.trim();if(!q)return;$('st').textContent='Searching…';
+  try{
+    const r=await(await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=1&q='+encodeURIComponent(q))).json();
+    if(!r.length){$('st').textContent='Place not found. Try a more specific name, or click the map.';return}
+    pick=L.latLng(+r[0].lat,+r[0].lon);placeName=r[0].display_name;
+    show('map');map.setView(pick,14);showRect();$('go').disabled=false;
+    $('st').textContent='Found. Press Build this area, or click the map to move the box.'
+  }catch(e){$('st').textContent='Search failed. Check your internet connection.'}}
+
+// Minecraft export (Sponge .schem v2, loads with WorldEdit)
+const MC=['air','grass_block','gray_concrete','water','oak_leaves','sand','dirt_path','stone_bricks','bricks','smooth_sandstone','light_gray_concrete','terracotta','spruce_planks','oak_log','bedrock','stone','dirt'].map(n=>'minecraft:'+n);
+async function schem(){
+  let mh=1;for(const v of H)mh=Math.max(mh,v);
+  const Ht=Math.max(5,mh+1),W=N,bd=new Uint8Array(W*Ht*W);
+  for(let z=0;z<N;z++)for(let x=0;x<N;x++){
+    const i=z*N+x,t=G[i],at=y=>(y*N+z)*W+x;
+    if(t===5){for(let y=0;y<=H[i];y++)bd[at(y)]=7+B[i]}
+    else{bd[at(0)]=t===2?3:t===1?2:t===4?5:t===6?6:1;
+      if(t===3&&hash(x,z)%9===0){bd[at(1)]=13;bd[at(2)]=13;bd[at(3)]=4;bd[at(4)]=4}}}
+  const o=[],u8=v=>o.push(v&255),i16=v=>{u8(v>>8);u8(v)},i32=v=>{i16(v>>16);i16(v)},
+    str=s=>{const b=new TextEncoder().encode(s);i16(b.length);b.forEach(c=>o.push(c))},tag=(t,n)=>{u8(t);str(n)};
+  tag(10,'Schematic');tag(3,'Version');i32(2);tag(3,'DataVersion');i32(3465);
+  tag(2,'Width');i16(W);tag(2,'Height');i16(Ht);tag(2,'Length');i16(W);tag(3,'PaletteMax');i32(MC.length);
+  tag(10,'Palette');MC.forEach((n,k)=>{tag(3,n);i32(k)});u8(0);tag(7,'BlockData');i32(bd.length);
+  const head=Uint8Array.from(o);o.length=0;
+  tag(11,'Offset');i32(3);i32(0);i32(0);i32(0);u8(0);
+  const tail=Uint8Array.from(o),all=new Uint8Array(head.length+bd.length+tail.length);
+  all.set(head);all.set(bd,head.length);all.set(tail,head.length+bd.length);
+  const gz=await new Response(new Blob([all]).stream().pipeThrough(new CompressionStream('gzip'))).blob();
+  save(URL.createObjectURL(gz),'blockworld.schem')}
+$('mc').onclick=schem;
+
+// ---- Minecraft world save (Anvil .mca + level.dat), zipped ----
+const TID={b:1,s:2,i:3,l:4,S:8,L:9,C:10,LA:12};
+const T=(t,v)=>({t,v}),I=v=>T('i',v),BY=v=>T('b',v),ST=v=>T('S',v),C=o=>T('C',o),LS=a=>T('L',a),LG=v=>T('l',v);
+function NW(){let b=new Uint8Array(65536),p=0,dv=new DataView(b.buffer);
+  const w={need(n){if(p+n>b.length){const nb=new Uint8Array(Math.max(b.length*2,p+n));nb.set(b);b=nb;dv=new DataView(b.buffer)}},
+    u8(v){w.need(1);b[p++]=v},i16(v){w.need(2);dv.setInt16(p,v);p+=2},i32(v){w.need(4);dv.setInt32(p,v);p+=4},
+    str(s){const e=new TextEncoder().encode(s);w.i16(e.length);w.need(e.length);b.set(e,p);p+=e.length},out(){return b.slice(0,p)}};return w}
+function pay(w,x){const v=x.v;switch(x.t){
+  case'b':w.u8(v);break;case's':w.i16(v);break;case'i':w.i32(v);break;
+  case'l':w.i32(Math.floor(v/4294967296));w.i32(v%4294967296);break;
+  case'S':w.str(v);break;
+  case'L':w.u8(v.length?TID[v[0].t]:0);w.i32(v.length);for(const e of v)pay(w,e);break;
+  case'C':for(const k in v){w.u8(TID[v[k].t]);w.str(k);pay(w,v[k])}w.u8(0);break;
+  case'LA':w.i32(v.length);for(const[h,l]of v){w.i32(h);w.i32(l)}break}}
+const root=c=>{const w=NW();w.u8(10);w.str('');pay(w,c);return w.out()};
+const zc=async(d,f)=>new Uint8Array(await new Response(new Blob([d]).stream().pipeThrough(new CompressionStream(f))).arrayBuffer());
+const SURF=[1,2,3,1,5,0,6];
+function blk(c,wy){
+  if(wy===-64)return 14;if(wy<=58)return 15;if(wy<=61)return 16;
+  const k=wy-62,t=G[c];
+  if(k===0)return t===5?7+B[c]:SURF[t];
+  if(t===5)return k<=H[c]?7+B[c]:0;
+  if(t===3&&hash(c%N,Math.floor(c/N))%9===0)return k<=2?13:k<=4?4:0;
+  return 0}
+function chunkNbt(cx,cz,top){
+  const secs=[];
+  for(let sy=-4;sy<=top;sy++){
+    const idx=new Uint8Array(4096),used=new Map(),pal=[];
+    for(let y=0;y<16;y++)for(let z=0;z<16;z++)for(let x=0;x<16;x++){
+      const id=blk((cz*16+z)*N+cx*16+x,sy*16+y);let k=used.get(id);
+      if(k===undefined){k=pal.length;used.set(id,k);pal.push(id)}
+      idx[(y*16+z)*16+x]=k}
+    const bs={palette:LS(pal.map(id=>C(id===4?{Name:ST(MC[id]),Properties:C({persistent:ST('true')})}:{Name:ST(MC[id])})))};
+    if(pal.length>1){
+      const bits=Math.max(4,Math.ceil(Math.log2(pal.length))),per=Math.floor(64/bits),n=Math.ceil(4096/per),la=[];
+      for(let j=0;j<n;j++){let lo=0,hi=0;
+        for(let k=0;k<per&&j*per+k<4096;k++){const v=idx[j*per+k],o=k*bits;
+          if(o<32){lo|=v<<o;if(o+bits>32)hi|=v>>>(32-o)}else hi|=v<<(o-32)}
+        la.push([hi,lo])}
+      bs.data=T('LA',la)}
+    secs.push(C({Y:BY(sy),block_states:C(bs),biomes:C({palette:LS([ST('minecraft:plains')])})}))}
+  return root(C({DataVersion:I(3465),xPos:I(cx),zPos:I(cz),yPos:I(-4),Status:ST('minecraft:full'),LastUpdate:LG(0),InhabitedTime:LG(0),sections:LS(secs),block_entities:LS([]),structures:C({References:C({}),starts:C({})})}))}
+function levelDat(sx,sz,name){
+  const flat=C({type:ST('minecraft:flat'),settings:C({biome:ST('minecraft:plains'),features:BY(0),lakes:BY(0),layers:LS([C({block:ST('minecraft:air'),height:I(1)})]),structure_overrides:LS([])})});
+  const noise=(s,bs)=>C({type:ST('minecraft:noise'),settings:ST(s),biome_source:C(bs)});
+  const dims=C({
+    'minecraft:overworld':C({type:ST('minecraft:overworld'),generator:flat}),
+    'minecraft:the_nether':C({type:ST('minecraft:the_nether'),generator:noise('minecraft:nether',{type:ST('minecraft:multi_noise'),preset:ST('minecraft:nether')})}),
+    'minecraft:the_end':C({type:ST('minecraft:the_end'),generator:noise('minecraft:end',{type:ST('minecraft:the_end')})})});
+  return root(C({Data:C({DataVersion:I(3465),version:I(19133),
+    Version:C({Id:I(3465),Name:ST('1.20.1'),Snapshot:BY(0),Series:ST('main')}),
+    LevelName:ST(name),SpawnX:I(sx),SpawnY:I(64),SpawnZ:I(sz),GameType:I(1),Difficulty:BY(0),hardcore:BY(0),
+    allowCommands:BY(1),initialized:BY(1),LastPlayed:LG(Date.now()),Time:LG(0),DayTime:LG(6000),
+    raining:BY(0),thundering:BY(0),clearWeatherTime:I(1000000),WasModded:BY(0),DifficultyLocked:BY(0),
+    GameRules:C({doDaylightCycle:ST('false'),doWeatherCycle:ST('false'),doMobSpawning:ST('false')}),
+    DataPacks:C({Enabled:LS([ST('vanilla')]),Disabled:LS([])}),
+    WorldGenSettings:C({bonus_chest:BY(0),seed:LG(0),generate_features:BY(0),dimensions:dims})})}))}
+const CT=(()=>{const t=[];for(let n=0;n<256;n++){let c=n;for(let k=0;k<8;k++)c=c&1?0xEDB88320^(c>>>1):c>>>1;t.push(c>>>0)}return t})();
+const crc32=d=>{let c=-1;for(let i=0;i<d.length;i++)c=CT[(c^d[i])&255]^(c>>>8);return(c^-1)>>>0};
+function zip(files){
+  const parts=[],cen=[];let off=0;const enc=new TextEncoder();
+  for(const f of files){
+    const nm=enc.encode(f.name),crc=crc32(f.data),n=f.data.length;
+    const lh=new DataView(new ArrayBuffer(30));
+    lh.setUint32(0,0x04034b50,true);lh.setUint16(4,20,true);lh.setUint16(6,0x800,true);lh.setUint16(12,0x21,true);
+    lh.setUint32(14,crc,true);lh.setUint32(18,n,true);lh.setUint32(22,n,true);lh.setUint16(26,nm.length,true);
+    parts.push(new Uint8Array(lh.buffer),nm,f.data);
+    const ch=new DataView(new ArrayBuffer(46));
+    ch.setUint32(0,0x02014b50,true);ch.setUint16(4,20,true);ch.setUint16(6,20,true);ch.setUint16(8,0x800,true);ch.setUint16(14,0x21,true);
+    ch.setUint32(16,crc,true);ch.setUint32(20,n,true);ch.setUint32(24,n,true);ch.setUint16(28,nm.length,true);ch.setUint32(42,off,true);
+    cen.push(new Uint8Array(ch.buffer),nm);off+=30+nm.length+n}
+  const cs=cen.reduce((a,b)=>a+b.length,0),e=new DataView(new ArrayBuffer(22));
+  e.setUint32(0,0x06054b50,true);e.setUint16(8,files.length,true);e.setUint16(10,files.length,true);e.setUint32(12,cs,true);e.setUint32(16,off,true);
+  return new Blob([...parts,...cen,new Uint8Array(e.buffer)],{type:'application/zip'})}
+async function world(){
+  const st=$('st'),bt=$('world');bt.disabled=true;
+  try{
+    let mh=0;for(const v of H)mh=Math.max(mh,v);const top=Math.floor((62+mh+4)/16);
+    const hdr=new Uint8Array(8192),hv=new DataView(hdr.buffer),chunks=[],now=Math.floor(Date.now()/1000);let sec=2;
+    for(let cz=0;cz<16;cz++)for(let cx=0;cx<16;cx++){
+      st.textContent=`Writing world: chunk ${cz*16+cx+1} of 256`;await new Promise(r=>setTimeout(r));
+      const z=await zc(chunkNbt(cx,cz,top),'deflate'),len=z.length+1,n=Math.ceil((len+4)/4096),buf=new Uint8Array(n*4096);
+      new DataView(buf.buffer).setInt32(0,len);buf[4]=2;buf.set(z,5);chunks.push(buf);
+      const i=(cx+cz*32)*4;hv.setUint32(i,(sec<<8)|n);hv.setUint32(4096+i,now);sec+=n}
+    const region=new Uint8Array(8192+(sec-2)*4096);region.set(hdr);let p=8192;for(const c of chunks){region.set(c,p);p+=c.length}
+    let sx=128,sz=128;
+    find:for(let r=0;r<120;r++)for(let dx=-r;dx<=r;dx++)for(let dz=-r;dz<=r;dz++){const c=(128+dz)*N+128+dx;if(G[c]!==5&&G[c]!==2){sx=128+dx;sz=128+dz;break find}}
+    const nm=(meta.name.split(',')[0]||'Blockworld').slice(0,40);
+    const lv=await zc(levelDat(sx,sz,nm),'gzip');
+    save(URL.createObjectURL(zip([{name:'Blockworld/level.dat',data:lv},{name:'Blockworld/region/r.0.0.mca',data:region}])),'Blockworld.zip');
+    st.textContent='Done. Unzip Blockworld.zip into your Minecraft saves folder, then open the world.';
+  }catch(err){st.textContent='Could not write the world: '+(err.message||err)}
+  bt.disabled=false}
+$('world').onclick=world;
+init();initMap();
+</script>
+</body>
+</html>
